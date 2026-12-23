@@ -43,6 +43,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     // Estado usado somente na thread "engine".
     private var treeWorks = false
+    private var scanStart = 0L
     private var lastShot = 0L
     @Volatile private var tooSoon = false
     private var lastSample: IntArray? = null
@@ -118,6 +119,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     // ---------------------------------------------------------------- fluxo
 
     private fun process() {
+        scanStart = SystemClock.uptimeMillis()
         if (!on || !getSystemService(PowerManager::class.java).isInteractive) return
         val roots = uberRoots()
         if (roots.isEmpty()) return gone()
@@ -141,6 +143,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     /** [tap] confere a oferta de novo e só então toca; devolve false se algo mudou. */
     private fun handle(offer: Offer, source: String, tap: (Action) -> Boolean) {
         misses = 0
+        val readMs = SystemClock.uptimeMillis() - scanStart
         val v = Decider.decide(offer, rules)
         val auto = v.action == Action.ACCEPT && autoAccept || v.action == Action.DECLINE && autoDecline
         if (offer != lastSeen) {
@@ -156,7 +159,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         acted = offer
         actedAt = SystemClock.uptimeMillis()
         attempts++
-        store.log(describe(label(v.action) + if (attempts > 1) " (tentativa $attempts)" else "", offer, v.reason, source))
+        val timing = "$source, leu em $readMs ms, tocou em ${actedAt - scanStart} ms"
+        store.log(describe(label(v.action) + if (attempts > 1) " (tentativa $attempts)" else "", offer, v.reason, timing))
     }
 
     /** Sem cartão na tela. Duas leituras seguidas, para um quadro ruim não zerar o estado. */
@@ -232,7 +236,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private fun tapNode(tree: Tree, card: Card, target: AccessibilityNodeInfo): Boolean {
         val before = target.box()
         if (!target.refresh() || !target.isVisibleToUser || target.box() != before) return false
-        for (id in card.used.map { it.id }.distinct()) {
+        // O preço (primeiro da lista) é conferido por último, colado no toque.
+        for (id in card.used.map { it.id }.distinct().reversed()) {
             val n = tree.nodes[id]
             val text = tree.text(n)
             val box = n.box()
