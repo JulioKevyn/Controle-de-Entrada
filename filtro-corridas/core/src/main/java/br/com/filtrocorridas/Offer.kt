@@ -39,10 +39,10 @@ object Parser {
     private val PER_KM = Regex("$CUR$MONEY\\s*/\\s*km", RegexOption.IGNORE_CASE)
     private val BONUS = Regex("\\+\\s*$CUR$MONEY.*")
     private val PRICE = Regex("$CUR$MONEY")
+    // O OCR troca "11 min" por "1l min" e some com o "•"; o tempo não é usado, só a distância.
     private val DIST = Regex(
-        "^\\D{0,40}(?:\\d+\\s*(?:h|hr|hora|horas)\\b\\.?(?:\\s*e)?\\s*)?(?:\\d+\\s*min(?:utos?|s)?\\b\\.?)?" +
-            "[^\\d]{0,6}(\\d+(?:[.,]\\d+)?)\\s*(km|m)\\b", RegexOption.IGNORE_CASE)
-    private val HAS_TIME = Regex("\\d\\s*(?:min|h\\b|hr|hora)", RegexOption.IGNORE_CASE)
+        "(?:min(?:utos?|s)?|\\d\\s*h(?:oras?|rs?)?)\\b[^\\d]{0,6}(\\d+(?:[.,]\\d+)?)\\s*(km|m)\\b", RegexOption.IGNORE_CASE)
+    private val HAS_TIME = Regex("[\\dlIoO|]\\s*(?:min|h\\b|hr|hora)", RegexOption.IGNORE_CASE)
     private val RATING = Regex("^\\D{0,4}([1-5][.,]\\d{1,2})(?!\\d|\\s*(?:km|min))\\s*(?:[(\\[]?\\s*(\\d[\\d.]*)\\s*\\+?\\s*[)\\]])?")
     val ACCEPT = Regex("^\\W*(aceitar|selecionar|confirmar|accept|select|confirm)\\b", RegexOption.IGNORE_CASE)
 
@@ -87,10 +87,10 @@ object Parser {
         val firstDist = dists.minOf { it.box.t }
         // O preço do cartão é o último valor "limpo" acima da primeira distância.
         val priceLine = lines.filter { it.box.b <= firstDist && price(it.text) != null }.maxByOrNull { it.box.t } ?: return null
-        val margin = screenW / 50
-        val left = priceLine.box.l - margin
-        val right = screenW - priceLine.box.l + margin
-        val rows = rows(lines.filter { it.box.l >= left && it.box.r <= right && it.box.cy >= priceLine.box.t })
+        // Folga à esquerda: o OCR às vezes come o "R" do preço ou gruda o ícone na distância.
+        val left = priceLine.box.l - screenW * 8 / 100
+        val right = screenW - priceLine.box.l
+        val rows = rows(lines.filter { it.box.l in left until right && it.box.cy >= priceLine.box.t })
 
         val dIdx = rows.indices.filter { dist(rows[it].text) != null }
         if (dIdx.size != 2) return null
@@ -103,13 +103,15 @@ object Parser {
         val rm = ratingRow?.let { RATING.find(rows[it].text) }
 
         // O endereço é o bloco colado na distância; texto distante (mapa, rodapé) não entra.
+        // Ele é recuado em relação ao preço, o que separa as letras do mapa ao lado do cartão.
         fun address(from: Int, to: Int): List<Row> {
             val out = ArrayList<Row>()
             for (i in from until to) {
                 if (i == ratingRow) continue
                 val prev = rows[i - 1].box
                 if (rows[i].box.t - prev.b > prev.h * 2) break
-                if (rows[i].text.any { it.isLetter() }) out += rows[i]
+                val parts = rows[i].parts.filter { it.box.l >= priceLine.box.l - screenW / 50 && it.text.any(Char::isLetter) }
+                if (parts.isNotEmpty()) out += Row(parts)
             }
             return out
         }

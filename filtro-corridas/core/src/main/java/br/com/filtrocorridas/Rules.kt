@@ -31,6 +31,26 @@ object Decider {
         return places(address).any { re.containsMatchIn(it) }
     }
 
+    /** Como [matches], mas tolera uma letra lida errado em nomes longos. Usado só para bloquear. */
+    fun nearlyMatches(address: String, name: String): Boolean {
+        if (matches(address, name)) return true
+        val n = normalize(name)
+        if (n.length < 7) return false
+        val size = n.split(' ').size
+        return places(address).any { place ->
+            val words = place.split(' ')
+            (maxOf(1, size - 1)..size + 1).any { k -> words.windowed(k).any { oneEdit(it.joinToString(" "), n) } }
+        }
+    }
+
+    private fun oneEdit(a: String, b: String): Boolean {
+        if (kotlin.math.abs(a.length - b.length) > 1) return false
+        val p = a.commonPrefixWith(b).length
+        val i = if (a.length >= b.length) p + 1 else p
+        val j = if (b.length >= a.length) p + 1 else p
+        return a.drop(i) == b.drop(j)
+    }
+
     private fun unreadable(address: String) = address.isBlank() || address.trimEnd().let { it.endsWith("…") || it.endsWith("...") }
 
     fun decide(o: Offer, r: Rules): Verdict {
@@ -48,7 +68,7 @@ object Decider {
         if (r.maxPickupKm != null && o.pickupKm > r.maxPickupKm) bad += "busca ${fmt(o.pickupKm)} km"
 
         for ((where, a) in listOf("embarque" to o.origin, "destino" to o.destination))
-            r.blocked.firstOrNull { matches(a, it) }?.let { bad += "$where: $it" }
+            r.blocked.firstOrNull { nearlyMatches(a, it) }?.let { bad += "$where: $it" }
         if (r.blocked.isNotEmpty() && (unreadable(o.origin) || unreadable(o.destination))) missing += "endereço"
         if (r.allowed.isNotEmpty() && r.allowed.none { matches(o.destination, it) }) {
             if (unreadable(o.destination)) missing += "destino" else bad += "destino fora da lista"

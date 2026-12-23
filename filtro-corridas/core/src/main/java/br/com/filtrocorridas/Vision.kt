@@ -25,7 +25,7 @@ class Frame(val px: IntArray, val w: Int, val h: Int) {
 object Vision {
     /** Procura o X no canto superior direito do cartão. Devolve null se não houver exatamente um. */
     fun findX(f: Frame, price: Box): Box? {
-        val area = f.clip(Box(f.w * 6 / 10, price.t - f.w * 3 / 10, f.w - price.l + f.w / 50, price.b + f.w / 20))
+        val area = f.clip(Box(f.w * 6 / 10, price.t - f.w * 3 / 10, f.w - price.l + f.w / 20, price.b + f.w / 20))
         if (area.w < 20 || area.h < 20) return null
         // O fundo é medido na faixa do preço, que já é o interior do cartão.
         val card = f.luma(min(f.w - 1, price.r + f.w / 60), price.cy)

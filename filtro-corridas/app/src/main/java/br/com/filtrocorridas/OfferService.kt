@@ -44,6 +44,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     // Estado usado somente na thread "engine".
     private var treeWorks = false
     private var lastShot = 0L
+    @Volatile private var tooSoon = false
     private var lastSample: IntArray? = null
     private var lastSeen: Offer? = null
     private var misses = 0
@@ -120,17 +121,21 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         if (!on || !getSystemService(PowerManager::class.java).isInteractive) return
         val roots = uberRoots()
         if (roots.isEmpty()) return gone()
+        var partial = false
         for (root in roots) {
             val tree = Tree(root)
             val card = Parser.parse(tree.lines, resources.displayMetrics.widthPixels) ?: continue
             val x = tree.closeButton(card)
             val ok = tree.acceptButton(card)
-            if (x == null || ok == null) continue
+            if (x == null || ok == null) {
+                partial = true
+                continue
+            }
             treeWorks = true
             handle(card.offer, "leitura direta") { action -> tapNode(tree, card, if (action == Action.ACCEPT) ok else x) }
             return
         }
-        if (treeWorks) gone() else processScreenshot()
+        if (treeWorks && !partial) gone() else processScreenshot()
     }
 
     /** [tap] confere a oferta de novo e só então toca; devolve false se algo mudou. */
@@ -247,12 +252,12 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         // Tela parada: não gasta OCR de novo.
         val sample = IntArray(4096) { shot.frame.px[(it.toLong() * shot.frame.px.size / 4096).toInt()] }
         if (lastSample?.contentEquals(sample) == true && acted == null) return
-        lastSample = sample
 
         val hide = bubble.bounds()?.let { b ->
             Box((b.l / shot.scale).toInt(), (b.t / shot.scale).toInt(), (b.r / shot.scale).toInt(), (b.b / shot.scale).toInt())
         }
-        val result = Tasks.await(ocr.process(InputImage.fromBitmap(shot.bitmap, 0)), 3, TimeUnit.SECONDS)
+        val result = Tasks.await(ocr.process(InputImage.fromBitmap(shot.bitmap, 0)), OCR_TIMEOUT_S, TimeUnit.SECONDS)
+        lastSample = sample
         val lines = result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
             val b = l.boundingBox ?: return@mapNotNull null
             if (hide != null && b.left < hide.r && b.right > hide.l && b.top < hide.b && b.bottom > hide.t) null
@@ -277,8 +282,17 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         }
     }
 
-    /** O Android recusa capturas com menos de 333 ms de intervalo. */
     private fun capture(): Shot? {
+        repeat(3) {
+            tooSoon = false
+            captureOnce()?.let { return it }
+            if (!tooSoon) return null
+            SystemClock.sleep(100)
+        }
+        return null
+    }
+
+    private fun captureOnce(): Shot? {
         val wait = lastShot + SHOT_MS - SystemClock.uptimeMillis()
         if (wait > 0) SystemClock.sleep(wait)
         lastShot = SystemClock.uptimeMillis()
@@ -294,13 +308,15 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
             override fun onFailure(code: Int) {
                 Log.w(TAG, "captura falhou: $code")
+                tooSoon = code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
                 done.countDown()
             }
         })
-        if (!done.await(1500, TimeUnit.MILLISECONDS)) return null
+        if (!done.await(3000, TimeUnit.MILLISECONDS)) return null
         val full = hw ?: return null
         val scale = maxOf(1f, full.width / 1080f)
         val b = if (scale > 1f) Bitmap.createScaledBitmap(full, 1080, (full.height / scale).toInt(), true) else full
+        b.setHasAlpha(false) // evita a conversão de alfa em getPixels
         val px = IntArray(b.width * b.height)
         b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
         return Shot(b, Frame(px, b.width, b.height), scale)
@@ -320,7 +336,9 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     companion object {
         private const val TAG = "FiltroCorridas"
         const val UBER = "com.ubercab.driver"
-        private const val SHOT_MS = 345L
+        /** Intervalo mínimo que o Android exige entre capturas: 1 s no Android 11, 333 ms depois. */
+        private val SHOT_MS = if (Build.VERSION.SDK_INT <= 30) 1005L else 340L
+        private const val OCR_TIMEOUT_S = 15L
         private const val POLL_MS = 350L
         private const val RETRY_MS = 900L
         private const val MAX_ATTEMPTS = 2

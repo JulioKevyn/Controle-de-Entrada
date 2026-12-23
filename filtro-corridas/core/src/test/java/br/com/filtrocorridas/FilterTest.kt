@@ -52,6 +52,25 @@ class FilterTest {
         assertNull("centavos ilegíveis não podem virar outro valor", with("12,06" to "R$ 1206"))
     }
 
+    /** Trocas e posições observadas no OCR de uma captura real. */
+    @Test fun toleratesOcrMistakes() {
+        val o = Parser.parse(screen.map {
+            when (it.text) {
+                "R$ 12,06" -> l("R$ 12,06", 93, 700, 397, 787)
+                "+R$ 4,50 incluído" -> l("9 +R$ 4,50 incluído", 83, 870, 382, 901)
+                "6 min • 0.9 km" -> l("e6 min •0.9 km", 73, 975, 381, 1011)
+                "Av. Jurema, Parque Jurema," -> l("Av. Jurenma, Parque Jurenma,", 136, 1032, 553, 1062)
+                "11 minutos • 2.7 km" -> l(". 1l minutos 2.7 km", 72, 1217, 479, 1252)
+                "J" -> l("J", 8, 1352, 24, 1381)
+                else -> it
+            }
+        }, 720)!!.offer
+        assertEquals(offer.copy(origin = "Av. Jurenma, Parque Jurenma, Guarulhos"), o)
+        assertEquals(Action.DECLINE, Decider.decide(o, Rules(blocked = listOf("Parque Jurema"))).action)
+        assertFalse(Decider.nearlyMatches("Rua A, Vila Rosaria", "Vila Rosa"))
+        assertFalse(Decider.nearlyMatches("Rua A, Centro", "Lentro"))
+    }
+
     @Test fun incompleteOrDoubleCardIsIgnored() {
         assertNull(Parser.parse(screen.filter { "11 min" !in it.text }, 720))
         assertNull(Parser.parse(screen + l("4 min • 1.0 km", 136, 1400, 382, 1430), 720))
