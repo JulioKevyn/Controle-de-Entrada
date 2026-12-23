@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit
 class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenceChangeListener {
     private lateinit var store: Store
     private lateinit var bubble: Bubble
+    private lateinit var panel: Panel
+    private lateinit var alerts: Alerts
     private lateinit var thread: HandlerThread
     private lateinit var engine: Handler
     private lateinit var ocr: TextRecognizer
@@ -38,8 +40,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     @Volatile private var rules = Rules()
     @Volatile private var on = false
-    @Volatile private var autoAccept = false
-    @Volatile private var autoDecline = false
+    @Volatile private var autoMode = false
 
     // Estado usado somente na thread "engine".
     private var treeWorks = false
@@ -65,7 +66,9 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         thread = HandlerThread("engine", Thread.MAX_PRIORITY).apply { start() }
         engine = Handler(thread.looper)
         ocr = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        bubble = Bubble(this) { store.prefs.edit().putBoolean(Store.ON, !on).apply() }
+        alerts = Alerts(this)
+        panel = Panel(this, store) { engine.post { lastSample = null }; requestScan() }
+        bubble = Bubble(this, store) { panel.toggle() }
         store.prefs.registerOnSharedPreferenceChangeListener(this)
         reload()
         bubble.show(on)
@@ -80,7 +83,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     }
 
     override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
-        if (key == Store.LOG) return
+        if (key in Store.PASSIVE) return
         reload()
         bubble.show(on)
         engine.post { lastSeen = null; lastSample = null }
@@ -90,8 +93,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private fun reload() {
         rules = store.rules()
         on = store.flag(Store.ON)
-        autoAccept = store.flag(Store.AUTO_ACCEPT)
-        autoDecline = store.flag(Store.AUTO_DECLINE)
+        autoMode = store.flag(Store.AUTO)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -109,6 +111,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     override fun onDestroy() {
         if (::store.isInitialized) {
             store.prefs.unregisterOnSharedPreferenceChangeListener(this)
+            alerts.close()
+            panel.close()
             bubble.hide()
             thread.quitSafely()
             ocr.close()
@@ -120,7 +124,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     private fun process() {
         scanStart = SystemClock.uptimeMillis()
-        if (!on || !getSystemService(PowerManager::class.java).isInteractive) return
+        if (!on || panel.isOpen || !getSystemService(PowerManager::class.java).isInteractive) return
         val roots = uberRoots()
         if (roots.isEmpty()) return gone()
         var partial = false
@@ -145,20 +149,27 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         misses = 0
         val readMs = SystemClock.uptimeMillis() - scanStart
         val v = Decider.decide(offer, rules)
-        val auto = v.action == Action.ACCEPT && autoAccept || v.action == Action.DECLINE && autoDecline
+        val auto = autoMode && v.action != Action.NONE
         if (offer != lastSeen) {
             lastSeen = offer
             bubble.verdict(v.action)
+            alerts.show(offer, v, rules.costPerKm)
+            if (v.action != Action.DECLINE) alerts.announce(offer, v.action, store.flag(Store.SPEAK))
+            store.count { it.copy(seen = it.seen + 1) }
             if (!auto) store.log(describe(if (v.action == Action.NONE) "SEM AÇÃO" else "SÓ AVISO: " + label(v.action), offer, v.reason, source))
         }
         if (!auto) return
         val now = SystemClock.uptimeMillis()
         if (offer != acted) attempts = 0
         else if (attempts >= MAX_ATTEMPTS || now - actedAt < RETRY_MS) return
-        if (!on || !tap(v.action)) return
+        if (!on || !autoMode || panel.isOpen || !tap(v.action)) return
         acted = offer
         actedAt = SystemClock.uptimeMillis()
         attempts++
+        if (attempts == 1) store.count {
+            if (v.action == Action.DECLINE) it.copy(declined = it.declined + 1)
+            else it.copy(accepted = it.accepted + 1, value = it.value + offer.price, km = it.km + offer.km)
+        }
         val timing = "$source, leu em $readMs ms, tocou em ${actedAt - scanStart} ms"
         store.log(describe(label(v.action) + if (attempts > 1) " (tentativa $attempts)" else "", offer, v.reason, timing))
     }
@@ -170,13 +181,15 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         acted = null
         attempts = 0
         bubble.verdict(null)
+        alerts.hide()
     }
 
     private fun label(a: Action) = if (a == Action.ACCEPT) "ACEITAR" else "RECUSAR"
 
     private fun describe(what: String, o: Offer, reason: String, source: String): String {
         val f = Decider::fmt
-        return "$what - $reason\nR$ ${f(o.price)} | R$ ${o.perKm?.let(f) ?: "?"}/km | busca ${f(o.pickupKm)} km | viagem ${f(o.tripKm)} km | " +
+        return "$what - $reason\nR$ ${f(o.price)} | R$ ${o.perKm?.let(f) ?: "?"}/km | R$ ${o.perHour?.let(f) ?: "?"}/h" +
+            (rules.costPerKm?.let { " | lucro R$ ${f(o.profit(it))}" } ?: "") + " | busca ${f(o.pickupKm)} km | viagem ${f(o.tripKm)} km | " +
             "nota ${o.rating?.let(f) ?: "?"} (${o.trips ?: "?"})\nDe: ${o.origin}\nPara: ${o.destination}\n[$source]"
     }
 
@@ -258,18 +271,28 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         val sample = IntArray(4096) { shot.frame.px[(it.toLong() * shot.frame.px.size / 4096).toInt()] }
         if (lastSample?.contentEquals(sample) == true && acted == null) return
 
-        val hide = bubble.bounds()?.let { b ->
-            Box((b.l / shot.scale).toInt(), (b.t / shot.scale).toInt(), (b.r / shot.scale).toInt(), (b.b / shot.scale).toInt())
-        }
         val result = Tasks.await(ocr.process(InputImage.fromBitmap(shot.bitmap, 0)), OCR_TIMEOUT_S, TimeUnit.SECONDS)
         lastSample = sample
         val lines = result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
             val b = l.boundingBox ?: return@mapNotNull null
-            if (hide != null && b.left < hide.r && b.right > hide.l && b.top < hide.b && b.bottom > hide.t) null
-            else Line(l.text, Box(b.left, b.top, b.right, b.bottom))
+            val own = alerts.bounds()
+            // A faixa de informações do próprio app não pode ser lida como parte da oferta.
+            if (own != null && b.exactCenterX() * shot.scale in own.l.toFloat()..own.r.toFloat() &&
+                b.exactCenterY() * shot.scale in own.t.toFloat()..own.b.toFloat()) return@mapNotNull null
+            Line(l.text, Box(b.left, b.top, b.right, b.bottom))
         }
         val f = shot.frame
-        val card = Parser.parse(lines, f.w) ?: return gone()
+        val card = Parser.parse(lines, f.w)
+        if (card == null) {
+            // Há um botão Aceitar mas o cartão não fecha: a bolinha pode estar cobrindo um texto.
+            if (lines.any { Parser.ACCEPT.containsMatchIn(it.text) }) uncover(f.w / 20, f.h / 3, f.w, f.h, shot.scale)
+            return gone()
+        }
+        // Texto coberto pela bolinha seria lido pela metade; ela sai da frente e a tela é lida de novo.
+        if (uncover(card.priceBox.l, card.priceBox.t - f.w * 3 / 10, f.w - card.priceBox.l, card.lastBox.b + f.w / 4, shot.scale)) {
+            lastSample = null
+            return
+        }
         val x = Vision.findX(f, card.priceBox)
         val blue = Vision.findBlue(f, card.lastBox, card.priceBox.l)
         // Sem os dois botões não é um cartão inteiro (pode estar no meio da animação).
@@ -325,6 +348,13 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         val px = IntArray(b.width * b.height)
         b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
         return Shot(b, Frame(px, b.width, b.height), scale)
+    }
+
+    private fun uncover(l: Int, t: Int, r: Int, b: Int, scale: Float): Boolean {
+        val k = bubble.bounds() ?: return false
+        if (k.r <= l * scale || k.l >= r * scale || k.b <= t * scale || k.t >= b * scale) return false
+        bubble.resetPosition()
+        return true
     }
 
     private fun tapAt(x: Int, y: Int): Boolean {

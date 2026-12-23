@@ -29,7 +29,20 @@ class FilterTest {
 
     @Test fun readsCard() = assertEquals(
         Offer(12.06, 3.35, 0.9, 2.7, 4.91, 492, "Av. Jurema, Parque Jurema, Guarulhos",
-            "r. santo amaro filho, 247, Jardim Presidente Dutra, Guarulhos"), offer)
+            "r. santo amaro filho, 247, Jardim Presidente Dutra, Guarulhos", 6, 11), offer)
+
+    @Test fun hourProfitAndDistrict() {
+        assertEquals(42.56, offer.perHour!!, 0.01)
+        assertEquals(10.26, offer.profit(0.5), 0.001)
+        assertEquals("Jardim Presidente Dutra", Decider.district(offer.destination))
+        assertEquals("Parque Jurema", Decider.district(offer.origin))
+        fun d(r: Rules) = Decider.decide(offer, r).action
+        assertEquals(Action.ACCEPT, d(Rules(minPerHour = 40.0, minProfit = 10.0, costPerKm = 0.5)))
+        assertEquals(Action.DECLINE, d(Rules(minPerHour = 45.0)))
+        assertEquals(Action.DECLINE, d(Rules(minProfit = 11.0, costPerKm = 0.5)))
+        assertEquals("lucro sem custo cadastrado", Action.NONE, d(Rules(minProfit = 5.0)))
+        assertEquals("custo sozinho não é regra", Action.NONE, d(Rules(costPerKm = 0.5)))
+    }
 
     @Test fun perKmIsComputedWhenNotShown() {
         val o = Parser.parse(screen.filter { "/km" !in it.text }, 720)!!.offer
@@ -48,6 +61,7 @@ class FilterTest {
         fun with(vararg s: Pair<String, String>) = Parser.parse(screen.map { ln -> s.firstOrNull { it.first in ln.text }?.let { ln.copy(text = it.second) } ?: ln }, 720)?.offer
         val o = with("6 min" to "5 minutos (1,8 km) de distância", "11 min" to "Viagem de 1 h 12 min (60,2 km)", "12,06" to "R$\u00A01.112,50", "4,91" to "5,00 (1.234)")!!
         assertEquals(listOf(1112.5, 1.8, 60.2, 5.0, 1234), listOf(o.price, o.pickupKm, o.tripKm, o.rating, o.trips))
+        assertEquals(listOf(5, 72), listOf(o.pickupMin, o.tripMin))
         assertEquals(0.4, with("6 min" to "1 min • 400 m")!!.pickupKm, 0.0001)
         assertNull("centavos ilegíveis não podem virar outro valor", with("12,06" to "R$ 1206"))
     }
@@ -84,7 +98,8 @@ class FilterTest {
         assertEquals(Action.DECLINE, d(Rules(minPrice = 12.07)))
         assertEquals(Action.DECLINE, d(Rules(minPerKm = 3.5)))
         assertEquals(Action.DECLINE, d(Rules(minRating = 4.95)))
-        assertEquals(Action.DECLINE, d(Rules(minTrips = 500)))
+        assertEquals(Action.DECLINE, d(Rules(minTrips = 493)))
+        assertEquals("o próprio número passa", Action.ACCEPT, d(Rules(minTrips = 492)))
         assertEquals(Action.DECLINE, d(Rules(maxPickupKm = 0.5)))
         assertEquals(Action.DECLINE, d(Rules(blocked = listOf("jardim presidente dutra"))))
         assertEquals(Action.DECLINE, d(Rules(blocked = listOf("PARQUE JUREMA"))))

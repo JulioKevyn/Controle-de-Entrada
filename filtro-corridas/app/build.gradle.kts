@@ -10,8 +10,8 @@ android {
         applicationId = "br.com.filtrocorridas"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
     buildTypes {
         debug { ndk { abiFilters += listOf("x86_64", "arm64-v8a") } }
@@ -29,6 +29,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.android.material:material:1.12.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation(project(":core"))
 }

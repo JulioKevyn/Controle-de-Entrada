@@ -22,8 +22,18 @@ data class Offer(
     val trips: Int?,
     val origin: String,
     val destination: String,
+    val pickupMin: Int? = null,
+    val tripMin: Int? = null,
 ) {
-    val perKm get() = shownPerKm ?: (price / (pickupKm + tripKm)).takeIf { it.isFinite() }
+    val km get() = pickupKm + tripKm
+    val perHour: Double? get() {
+        val min = (pickupMin ?: return null) + (tripMin ?: return null)
+        return if (min > 0) price * 60 / min else null
+    }
+
+    fun profit(costPerKm: Double) = price - km * costPerKm
+
+    val perKm get() = shownPerKm ?: (price / km).takeIf { it.isFinite() }
 }
 
 /** Oferta mais as posições usadas para conferir e tocar. */
@@ -42,6 +52,7 @@ object Parser {
     // O OCR troca "11 min" por "1l min" e some com o "•"; o tempo não é usado, só a distância.
     private val DIST = Regex(
         "(?:min(?:utos?|s)?|\\d\\s*h(?:oras?|rs?)?)\\b[^\\d]{0,6}(\\d+(?:[.,]\\d+)?)\\s*(km|m)\\b", RegexOption.IGNORE_CASE)
+    private val TIME = Regex("(?:([\\dlIO|]+)\\s*h(?:oras?|rs?)?\\b\\W*(?:e\\s*)?)?(?<![\\dlIO|])([\\dlIO|]+)\\s*min", RegexOption.IGNORE_CASE)
     private val HAS_TIME = Regex("[\\dlIoO|]\\s*(?:min|h\\b|hr|hora)", RegexOption.IGNORE_CASE)
     private val RATING = Regex("^\\D{0,4}([1-5][.,]\\d{1,2})(?!\\d|\\s*(?:km|min))\\s*(?:[(\\[]?\\s*(\\d[\\d.]*)\\s*\\+?\\s*[)\\]])?")
     val ACCEPT = Regex("^\\W*(aceitar|selecionar|confirmar|accept|select|confirm)\\b", RegexOption.IGNORE_CASE)
@@ -55,6 +66,14 @@ object Parser {
     private fun km(m: MatchResult): Double {
         val v = m.groupValues[1].replace(',', '.').toDouble()
         return if (m.groupValues[2].equals("m", true)) v / 1000 else v
+    }
+
+    private fun digits(s: String) = s.map { if (it in "lLiI|") '1' else if (it in "Oo") '0' else it }
+        .joinToString("").toIntOrNull()
+
+    private fun minutes(s: String): Int? = TIME.find(s)?.let { m ->
+        val h = if (m.groupValues[1].isEmpty()) 0 else digits(m.groupValues[1]) ?: return null
+        digits(m.groupValues[2])?.let { h * 60 + it }
     }
 
     private fun dist(s: String): Double? = if (HAS_TIME.containsMatchIn(s)) DIST.find(s)?.let(::km) else null
@@ -122,6 +141,7 @@ object Parser {
             rm?.groupValues?.get(1)?.replace(',', '.')?.toDouble(),
             rm?.groupValues?.get(2)?.replace(".", "")?.toIntOrNull(),
             o.joinToString(" ") { it.text }, d.joinToString(" ") { it.text },
+            minutes(rows[p].text), minutes(rows[t].text),
         )
         val used = (listOf(priceLine) + (rows.subList(p, t + 1) + d).flatMap { it.parts }).distinct()
         return Card(offer, priceLine.box, rows[t].box, (d.lastOrNull() ?: rows[t]).box, used)

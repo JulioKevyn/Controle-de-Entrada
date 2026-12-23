@@ -8,8 +8,12 @@ data class Rules(
     val maxPickupKm: Double? = null,
     val blocked: List<String> = emptyList(),
     val allowed: List<String> = emptyList(),
+    val minPerHour: Double? = null,
+    val minProfit: Double? = null,
+    /** Combustível por km rodado; não é regra, só entra na conta do lucro. */
+    val costPerKm: Double? = null,
 ) {
-    val isEmpty get() = this == Rules()
+    val isEmpty get() = copy(costPerKm = null) == Rules()
 }
 
 enum class Action { ACCEPT, DECLINE, NONE }
@@ -23,6 +27,13 @@ object Decider {
     /** Trechos do endereço que não são nome de rua, para "Rua Santo Amaro" não contar como o bairro. */
     private fun places(address: String) = normalize(address)
         .split(Regex(",|\\s[-–]|[-–]\\s")).map { it.trim() }.filter { it.isNotEmpty() && !STREET.containsMatchIn(it) }
+
+    /** Bairro e cidade como estão escritos no cartão, sem rua e número. */
+    fun areas(address: String) = address.split(Regex(",|\\s[-–]|[-–]\\s")).map { it.trim() }
+        .filter { p -> p.count(Char::isLetter) > 2 && !STREET.containsMatchIn(normalize(p)) }.distinct()
+
+    /** O bairro costuma vir logo antes da cidade. */
+    fun district(address: String) = areas(address).let { it.getOrNull(it.size - 2) ?: it.lastOrNull() }
 
     fun matches(address: String, name: String): Boolean {
         val n = normalize(name)
@@ -63,6 +74,8 @@ object Decider {
         }
         min("valor", o.price, r.minPrice)
         min("R$/km", o.perKm, r.minPerKm)
+        min("R$/hora", o.perHour, r.minPerHour)
+        min("lucro", r.costPerKm?.let(o::profit), r.minProfit)
         min("nota", o.rating, r.minRating)
         min("viagens", o.trips?.toDouble(), r.minTrips?.toDouble())
         if (r.maxPickupKm != null && o.pickupKm > r.maxPickupKm) bad += "busca ${fmt(o.pickupKm)} km"
