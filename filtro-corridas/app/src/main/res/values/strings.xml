@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Filtro de Corridas</string>
+    <string name="service_description">Lê o cartão de oferta do Uber Driver e toca em Aceitar ou no X conforme as suas regras.</string>
+</resources>
