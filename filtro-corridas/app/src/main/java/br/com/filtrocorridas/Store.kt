@@ -25,9 +25,24 @@ class Store(ctx: Context) {
         return fuel / perLiter
     }
 
-    fun block(district: String) {
-        if (list(BLOCKED).none { normalize(it) == normalize(district) })
-            prefs.edit().putString(BLOCKED, (list(BLOCKED) + district).joinToString("\n")).apply()
+    fun areas(key: String) = list(key)
+
+    fun mark(key: String, area: String, on: Boolean) {
+        val rest = list(key).filter { normalize(it) != normalize(area) }
+        prefs.edit().putString(key, (if (on) rest + area else rest).joinToString("\n")).apply()
+    }
+
+    /** Guarda os bairros que já apareceram, para o motorista só marcar em vez de digitar. */
+    @Synchronized
+    fun remember(areas: List<String>) {
+        val old = list(SEEN)
+        val new = areas.distinct().filter { a -> old.none { Decider.nearlyMatches(a, it) } }
+        if (new.isNotEmpty()) prefs.edit().putString(SEEN, (new + old).take(40).joinToString("\n")).apply()
+    }
+
+    fun forget(area: String) {
+        for (k in listOf(SEEN, BLOCKED, ALLOWED, HOME)) if (list(k).any { it == area })
+            prefs.edit().putString(k, list(k).filter { it != area }.joinToString("\n")).apply()
     }
 
     /** Números do dia. Só conta como aceita ou recusada o que o próprio app tocou. */
@@ -79,12 +94,14 @@ class Store(ctx: Context) {
         const val HOME = "home"
         const val GO_HOME = "go_home"
         const val SPEAK = "speak"
+        const val SEEN = "seen_areas"
+        const val GUIDE_DONE = "guide_done"
         const val STATS = "stats"
         const val LOG = "log"
         const val BUBBLE_X = "bubble_x"
         const val BUBBLE_Y = "bubble_y"
 
         /** Chaves que não mudam o comportamento do filtro. */
-        val PASSIVE = setOf(LOG, STATS, BUBBLE_X, BUBBLE_Y)
+        val PASSIVE = setOf(LOG, STATS, SEEN, GUIDE_DONE, BUBBLE_X, BUBBLE_Y)
     }
 }

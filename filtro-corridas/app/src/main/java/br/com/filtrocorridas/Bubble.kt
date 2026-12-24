@@ -59,7 +59,7 @@ class Bubble(private val service: AccessibilityService, private val store: Store
                         locate()
                     }
                 }
-                MotionEvent.ACTION_UP -> if (moved) snap() else onTap()
+                MotionEvent.ACTION_UP -> if (moved) snap() else view.post(onTap)
             }
             true
         }
@@ -97,6 +97,9 @@ class Bubble(private val service: AccessibilityService, private val store: Store
         view.imageAlpha = if (on) 255 else 150
         bg.setColor(if (on) BLUE else GRAY)
     }
+
+    /** Dentro do próprio app a bolinha só taparia a tela. */
+    fun visible(v: Boolean) { view.visibility = if (v) View.VISIBLE else View.GONE }
 
     fun verdict(a: Action?) = view.post0 {
         bg.setColor(when (a) { Action.ACCEPT -> GREEN; Action.DECLINE -> RED; Action.NONE -> AMBER; null -> BLUE })

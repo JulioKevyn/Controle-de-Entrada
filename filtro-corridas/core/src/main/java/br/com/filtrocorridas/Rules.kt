@@ -68,27 +68,27 @@ object Decider {
         if (r.isEmpty) return Verdict(Action.NONE, "nenhuma regra definida")
         val bad = ArrayList<String>()
         val missing = ArrayList<String>()
-        fun min(name: String, v: Double?, limit: Double?) {
+        fun min(v: Double?, limit: Double?, low: String, unread: String) {
             if (limit == null) return
-            if (v == null) missing += name else if (v < limit) bad += "$name ${fmt(v)} < ${fmt(limit)}"
+            if (v == null) missing += unread else if (v < limit) bad += low + fmt(limit)
         }
-        min("valor", o.price, r.minPrice)
-        min("R$/km", o.perKm, r.minPerKm)
-        min("R$/hora", o.perHour, r.minPerHour)
-        min("lucro", r.costPerKm?.let(o::profit), r.minProfit)
-        min("nota", o.rating, r.minRating)
-        min("viagens", o.trips?.toDouble(), r.minTrips?.toDouble())
-        if (r.maxPickupKm != null && o.pickupKm > r.maxPickupKm) bad += "busca ${fmt(o.pickupKm)} km"
+        min(o.price, r.minPrice, "valor menor que R$ ", "o valor")
+        min(o.perKm, r.minPerKm, "km menor que R$ ", "o valor por km")
+        min(o.perHour, r.minPerHour, "hora menor que R$ ", "o tempo")
+        min(r.costPerKm?.let { o.profit(it) }, r.minProfit, "lucro menor que R$ ", "o custo do combustível")
+        min(o.rating, r.minRating, "nota menor que ", "a nota")
+        min(o.trips?.toDouble(), r.minTrips?.toDouble(), "viagens do passageiro abaixo de ", "o número de viagens")
+        if (r.maxPickupKm != null && o.pickupKm > r.maxPickupKm) bad += "busca longe: ${fmt(o.pickupKm)} km"
 
         for ((where, a) in listOf("embarque" to o.origin, "destino" to o.destination))
-            r.blocked.firstOrNull { nearlyMatches(a, it) }?.let { bad += "$where: $it" }
-        if (r.blocked.isNotEmpty() && (unreadable(o.origin) || unreadable(o.destination))) missing += "endereço"
+            r.blocked.firstOrNull { nearlyMatches(a, it) }?.let { bad += "bairro bloqueado no $where: $it" }
+        if (r.blocked.isNotEmpty() && (unreadable(o.origin) || unreadable(o.destination))) missing += "o endereço"
         if (r.allowed.isNotEmpty() && r.allowed.none { matches(o.destination, it) }) {
-            if (unreadable(o.destination)) missing += "destino" else bad += "destino fora da lista"
+            if (unreadable(o.destination)) missing += "o destino" else bad += "destino fora da lista"
         }
         return when {
             bad.isNotEmpty() -> Verdict(Action.DECLINE, bad.joinToString(", "))
-            missing.isNotEmpty() -> Verdict(Action.NONE, "não li: " + missing.distinct().joinToString(", "))
+            missing.isNotEmpty() -> Verdict(Action.NONE, "não consegui ler " + missing.distinct().joinToString(", "))
             else -> Verdict(Action.ACCEPT, "passou em todas as regras")
         }
     }

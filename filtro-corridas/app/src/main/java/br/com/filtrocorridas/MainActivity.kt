@@ -7,19 +7,16 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
 import android.view.View
 import android.view.WindowInsets
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
 
 class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListener {
     private lateinit var store: Store
@@ -27,7 +24,7 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
     private lateinit var setup: View
     private lateinit var mode: MaterialButtonToggleGroup
     private lateinit var today: TextView
-    private lateinit var blocked: TextInputLayout
+    private val chips = LinkedHashMap<String, Pair<ChipGroup, Int>>()
     private lateinit var history: LinearLayout
     private val switches = HashMap<String, MaterialSwitch>()
 
@@ -39,6 +36,8 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
         with(ui) {
             page.put(text(getString(R.string.app_name), 28f, bold = true), 8)
             page.put(text("Toque na bolinha para abrir o painel por cima de qualquer app.", 14f, R.color.muted), 4)
+
+            page.put(tonal("Como usar") { startActivity(Intent(this@MainActivity, GuideActivity::class.java)) }, 8)
 
             setup = page.put(section("Ative o serviço") {
                 put(text("1. Libere as configurações restritas em ⋮ (Android 13 ou mais novo).\n2. Ative \"Filtro de Corridas\" na acessibilidade.", 14f, R.color.muted), 4)
@@ -60,24 +59,30 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
 
             page.put(section("Hoje") { today = put(text("", 15f), 4) }, 16)
 
-            page.put(section("Combustível") {
-                put(text("Usado para calcular o lucro de cada corrida.", 14f, R.color.muted), 2)
-                put(pair(number("Preço do litro", Store.FUEL_PRICE, "R$ "), number("Km por litro", Store.KM_PER_LITER)), 12)
-            }, 16)
-
-            page.put(section("Regras") {
-                put(text("Valores mínimos para aceitar. Campo vazio não é usado.", 14f, R.color.muted), 2)
-                put(pair(number("Valor mínimo", Store.MIN_PRICE, "R$ "), number("R$ por km", Store.MIN_PER_KM)), 12)
-                put(pair(number("R$ por hora", Store.MIN_PER_HOUR), number("Lucro mínimo", Store.MIN_PROFIT, "R$ ")), 8)
-                put(pair(number("Nota mínima", Store.MIN_RATING), number("Viagens mín.", Store.MIN_TRIPS)), 8)
-                put(number("Busca máxima", Store.MAX_PICKUP, suffix = "km"), 8)
+            page.put(section("Só aceitar corrida a partir de") {
+                put(text("Use − e +, ou toque no número para digitar.", 14f, R.color.muted), 2)
+                put(stepper("Valor", Store.MIN_PRICE, 1.0, 10.0, "R$ "), 8)
+                put(stepper("Valor por km", Store.MIN_PER_KM, 0.1, 1.5, "R$ "))
+                put(stepper("Valor por hora", Store.MIN_PER_HOUR, 5.0, 30.0, "R$ "))
+                put(stepper("Lucro", Store.MIN_PROFIT, 1.0, 5.0, "R$ "))
+                put(stepper("Nota", Store.MIN_RATING, 0.05, 4.8))
+                put(stepper("Viagens do passageiro", Store.MIN_TRIPS, 50.0, 100.0))
+                put(stepper("Busca até no máximo", Store.MAX_PICKUP, 0.5, 3.0, suffix = " km"))
             }, 16)
 
             page.put(section("Bairros") {
-                put(text("Um por linha.", 14f, R.color.muted), 2)
-                blocked = put(area("Bloqueados (embarque ou destino)", Store.BLOCKED), 12)
-                put(area("Só aceitar destino nestes", Store.ALLOWED), 8)
-                put(area("Para voltar para casa", Store.HOME), 8)
+                put(text("Os bairros das corridas aparecem aqui sozinhos. É só marcar. Segure para apagar.", 14f, R.color.muted), 2)
+                for ((t, k, c) in listOf(Triple("Não quero ir (embarque ou destino)", Store.BLOCKED, R.color.bad),
+                    Triple("Só quero destino nestes", Store.ALLOWED, R.color.ok), Triple("Caminho de casa", Store.HOME, R.color.accent))) {
+                    put(text(t, 15f, bold = true), 14)
+                    chips[k] = put(ChipGroup(this@MainActivity), 2) to c
+                }
+            }, 16)
+
+            page.put(section("Combustível") {
+                put(text("Preencha para ver o lucro de cada corrida.", 14f, R.color.muted), 2)
+                put(stepper("Preço do litro", Store.FUEL_PRICE, 0.1, 6.0, "R$ "), 8)
+                put(stepper("Km por litro", Store.KM_PER_LITER, 1.0, 10.0))
             }, 16)
 
             page.put(section("Histórico") {
@@ -86,6 +91,7 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
                 put(tonal("Limpar histórico") { store.prefs.edit().remove(Store.LOG).apply() }, 12)
             }, 16)
         }
+        if (!store.flag(Store.GUIDE_DONE)) startActivity(Intent(this, GuideActivity::class.java))
         setContentView(ScrollView(this).apply {
             isFillViewport = true
             addView(page)
@@ -99,18 +105,24 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
 
     override fun onResume() {
         super.onResume()
+        OfferService.ownScreen(true)
         store.prefs.registerOnSharedPreferenceChangeListener(this)
         refresh()
+        refreshAreas()
     }
 
     override fun onPause() {
+        OfferService.ownScreen(false)
         store.prefs.unregisterOnSharedPreferenceChangeListener(this)
         super.onPause()
     }
 
     override fun onSharedPreferenceChanged(p: SharedPreferences?, key: String?) {
+        if (key == Store.SEEN || key in chips) runOnUiThread { refreshAreas() }
         if (key == Store.LOG || key == Store.STATS || key == Store.AUTO || key in switches) runOnUiThread { refresh() }
     }
+
+    private fun refreshAreas() { for ((k, v) in chips) ui.areas(v.first, k, v.second) }
 
     private fun refresh() {
         val me = ComponentName(this, OfferService::class.java)
@@ -138,10 +150,7 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
             .flatMap { Decider.areas(it.substringAfter(": ")) }.distinct().toTypedArray()
         if (areas.isEmpty()) return
         MaterialAlertDialogBuilder(this).setTitle("Bloquear qual bairro?")
-            .setItems(areas) { _, i ->
-                store.block(areas[i])
-                blocked.editText?.setText(store.text(Store.BLOCKED))
-            }
+            .setItems(areas) { _, i -> store.mark(Store.BLOCKED, areas[i], true) }
             .setNegativeButton("Cancelar", null).show()
     }
 
@@ -157,30 +166,4 @@ class MainActivity : Activity(), SharedPreferences.OnSharedPreferenceChangeListe
             text = t
             setOnClickListener { f() }
         }
-
-    private fun pair(a: View, b: View) = LinearLayout(this).apply {
-        addView(a, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) })
-        addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = ui.dp(6) })
-    }
-
-    private fun field(t: String, key: String, type: Int, prefix: String? = null, suffix: String? = null): TextInputLayout {
-        val box = TextInputLayout(this, null, com.google.android.material.R.attr.textInputOutlinedStyle).apply {
-            hint = t
-            prefixText = prefix
-            suffixText = suffix
-        }
-        box.addView(TextInputEditText(box.context).apply {
-            isSaveEnabled = false
-            inputType = type
-            setText(store.text(key))
-            doAfterTextChanged { store.prefs.edit().putString(key, it.toString()).apply() }
-        })
-        return box
-    }
-
-    private fun number(t: String, key: String, prefix: String? = null, suffix: String? = null) =
-        field(t, key, InputType.TYPE_CLASS_PHONE, prefix, suffix)
-
-    private fun area(t: String, key: String) = field(t, key,
-        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_WORDS)
 }

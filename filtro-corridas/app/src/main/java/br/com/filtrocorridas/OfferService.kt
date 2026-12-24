@@ -43,8 +43,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     @Volatile private var autoMode = false
 
     // Estado usado somente na thread "engine".
-    private var treeWorks = false
     private var scanStart = 0L
+    private var uberVisible = false
     private var lastShot = 0L
     @Volatile private var tooSoon = false
     private var lastSample: IntArray? = null
@@ -57,7 +57,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private val scan = Runnable {
         try { process() } catch (e: Exception) { Log.e(TAG, "falha ao ler a tela", e) }
         engine.removeCallbacks(poll)
-        engine.postDelayed(poll, POLL_MS)
+        engine.postDelayed(poll, if (uberVisible) POLL_MS else IDLE_MS)
     }
     private val poll = Runnable { requestScan() }
 
@@ -72,6 +72,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         store.prefs.registerOnSharedPreferenceChangeListener(this)
         reload()
         bubble.show(on)
+        running = this
+        bubble.visible(!ownScreen)
         // Carrega o modelo de OCR já na ativação, para a primeira oferta não pagar esse custo.
         engine.post {
             runCatching {
@@ -109,6 +111,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        running = null
         if (::store.isInitialized) {
             store.prefs.unregisterOnSharedPreferenceChangeListener(this)
             alerts.close()
@@ -126,22 +129,18 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         scanStart = SystemClock.uptimeMillis()
         if (!on || panel.isOpen || !getSystemService(PowerManager::class.java).isInteractive) return
         val roots = uberRoots()
-        if (roots.isEmpty()) return gone()
-        var partial = false
+        uberVisible = roots.isNotEmpty()
+        if (!uberVisible) return gone()
         for (root in roots) {
             val tree = Tree(root)
             val card = Parser.parse(tree.lines, resources.displayMetrics.widthPixels) ?: continue
             val x = tree.closeButton(card)
             val ok = tree.acceptButton(card)
-            if (x == null || ok == null) {
-                partial = true
-                continue
-            }
-            treeWorks = true
+            if (x == null || ok == null) continue
             handle(card.offer, "leitura direta") { action -> tapNode(tree, card, if (action == Action.ACCEPT) ok else x) }
             return
         }
-        if (treeWorks && !partial) gone() else processScreenshot()
+        processScreenshot()
     }
 
     /** [tap] confere a oferta de novo e só então toca; devolve false se algo mudou. */
@@ -156,6 +155,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
             alerts.show(offer, v, rules.costPerKm)
             if (v.action != Action.DECLINE) alerts.announce(offer, v.action, store.flag(Store.SPEAK))
             store.count { it.copy(seen = it.seen + 1) }
+            store.remember(listOfNotNull(Decider.district(offer.destination), Decider.district(offer.origin)))
             if (!auto) store.log(describe(if (v.action == Action.NONE) "SEM AÇÃO" else "SÓ AVISO: " + label(v.action), offer, v.reason, source))
         }
         if (!auto) return
@@ -267,6 +267,11 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     private fun processScreenshot() {
         val shot = capture() ?: return
+        // Toda oferta tem o botão azul: sem ele, nem gasta OCR (é o que mais pesa na bateria).
+        if (Vision.findBlue(shot.frame, Box(0, 0, 0, shot.frame.h / 3), shot.frame.w / 16) == null) {
+            lastSample = null
+            return gone()
+        }
         // Tela parada: não gasta OCR de novo.
         val sample = IntArray(4096) { shot.frame.px[(it.toLong() * shot.frame.px.size / 4096).toInt()] }
         if (lastSample?.contentEquals(sample) == true && acted == null) return
@@ -369,11 +374,22 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     }
 
     companion object {
+        private var running: OfferService? = null
+        private var ownScreen = false
+
+        /** Chamado na thread principal pelas telas do app. */
+        fun ownScreen(open: Boolean) {
+            ownScreen = open
+            running?.bubble?.visible(!open)
+        }
+
         private const val TAG = "FiltroCorridas"
         const val UBER = "com.ubercab.driver"
         /** Intervalo mínimo que o Android exige entre capturas: 1 s no Android 11, 333 ms depois. */
         private val SHOT_MS = if (Build.VERSION.SDK_INT <= 30) 1005L else 340L
         private const val OCR_TIMEOUT_S = 15L
+        /** Sem o Uber na tela os eventos do sistema acordam o app; a consulta periódica é só reserva. */
+        private const val IDLE_MS = 2000L
         private const val POLL_MS = 350L
         private const val RETRY_MS = 900L
         private const val MAX_ATTEMPTS = 2

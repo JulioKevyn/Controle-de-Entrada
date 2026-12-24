@@ -26,7 +26,7 @@ class Alerts(private val service: AccessibilityService) {
         setTextColor(Color.WHITE)
         textSize = 15f
         gravity = Gravity.CENTER
-        maxLines = 4
+        maxLines = 5
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         background = bg
         val h = (18 * density).toInt()
@@ -60,13 +60,14 @@ class Alerts(private val service: AccessibilityService) {
     fun show(o: Offer, v: Verdict, costPerKm: Double?) = service.mainExecutor.execute {
         val f = Decider::fmt
         val title = when (v.action) { Action.ACCEPT -> "ACEITE"; Action.DECLINE -> "RECUSE"; Action.NONE -> "CONFIRA" }
-        val numbers = listOfNotNull(
-            o.perKm?.let { "R$ ${f(it)}/km" }, o.perHour?.let { "R$ ${f(it)}/h" }, costPerKm?.let { "lucro ${f(o.profit(it))}" },
-        ).joinToString("  ")
+        val perKm = o.perKm?.let { "R$ ${f(it)} por km" }
+        val rest = listOfNotNull(o.perHour?.let { "R$ ${f(it)}/hora" }, costPerKm?.let { "lucro R$ ${f(o.profit(it))}" })
+        val good = v.action == Action.ACCEPT
+        val second = if (good) perKm ?: "" else v.reason.split(", ").take(2).joinToString("\n").replaceFirstChar { it.uppercase() }
+        val third = (if (good) rest else listOfNotNull(perKm) + rest.take(1)).joinToString("  ")
         strip.text = SpannableStringBuilder()
-            .append(title, RelativeSizeSpan(1.8f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            .append("\n$numbers")
-            .apply { if (v.action != Action.ACCEPT) append("\n${v.reason}") }
+            .append(title, RelativeSizeSpan(2.4f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("\n")
+            .append(second, RelativeSizeSpan(1.4f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("\n$third")
         bg.setColor(Color.parseColor(when (v.action) { Action.ACCEPT -> "#137A3A"; Action.DECLINE -> "#C5221F"; Action.NONE -> "#9A5B00" }))
         if (!added) {
             wm.addView(strip, WindowManager.LayoutParams(
