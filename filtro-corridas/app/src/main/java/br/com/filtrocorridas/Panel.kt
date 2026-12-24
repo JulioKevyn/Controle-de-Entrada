@@ -29,6 +29,7 @@ class Panel(private val service: AccessibilityService, private val store: Store,
     private val today = ui.text("", 15f)
     private val lastTitle = ui.text("", 15f, bold = true)
     private val lastInfo = ui.text("", 14f)
+    private val status = ui.text("", 15f, R.color.accent, true)
     private val root = build()
 
     @Volatile var isOpen = false
@@ -41,6 +42,7 @@ class Panel(private val service: AccessibilityService, private val store: Store,
         with(ui) {
             col.put(text("Filtro de Corridas", 20f, bold = true))
             col.put(text("Pausado enquanto este painel está aberto", 13f, R.color.muted), 2)
+            col.put(status, 6)
             col.put(on, 8)
             col.put(mode, 4)
             col.put(home)
@@ -66,6 +68,7 @@ class Panel(private val service: AccessibilityService, private val store: Store,
         on.isChecked = store.flag(Store.ON)
         home.isChecked = store.flag(Store.GO_HOME)
         ui.showMode(mode)
+        status.text = OfferService.status
         today.text = store.summary()
         val last = store.text(Store.LOG).substringBefore("\n\n")
         lastTitle.text = last.substringBefore('\n').ifEmpty { "Nenhuma ainda" }

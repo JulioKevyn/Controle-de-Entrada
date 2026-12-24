@@ -32,8 +32,8 @@ object Decider {
     fun areas(address: String) = address.split(Regex(",|\\s[-–]|[-–]\\s")).map { it.trim() }
         .filter { p -> p.count(Char::isLetter) > 2 && !STREET.containsMatchIn(normalize(p)) }.distinct()
 
-    /** O bairro costuma vir logo antes da cidade. */
-    fun district(address: String) = areas(address).let { it.getOrNull(it.size - 2) ?: it.lastOrNull() }
+    /** O bairro costuma vir logo antes da cidade. Só a cidade não serve: marcá-la bloquearia tudo. */
+    fun district(address: String) = areas(address).let { it.getOrNull(it.size - 2) }
 
     fun matches(address: String, name: String): Boolean {
         val n = normalize(name)

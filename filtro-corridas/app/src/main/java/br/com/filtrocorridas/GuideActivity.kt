@@ -182,6 +182,7 @@ class GuideActivity : Activity() {
         put(button("Informações do app", Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))), 8)
         say("2. Na acessibilidade, ative \"Filtro de Corridas\".", 16)
         put(button("Abrir acessibilidade", Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)), 8)
+        say("3. Deixe o \"Atalho\" desligado nessa mesma tela. Ele cria um segundo ícone que desliga o app quando tocado.", 16)
         say("Volte aqui: esta tela avisa quando estiver pronto.", 16)
     }
 

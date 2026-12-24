@@ -31,6 +31,38 @@ class FilterTest {
         Offer(12.06, 3.35, 0.9, 2.7, 4.91, 492, "Av. Jurema, Parque Jurema, Guarulhos",
             "r. santo amaro filho, 247, Jardim Presidente Dutra, Guarulhos", 6, 11), offer)
 
+    /** Cartão Priority: valor sem centavos e segunda linha de bônus. */
+    private val priority = listOf(
+        l("Priority", 128, 554, 239, 586), l("R$ 16", 64, 622, 280, 696), l("Est. de R$3,20/km", 64, 726, 356, 758),
+        l("+R$ 6,25 incluído", 128, 788, 380, 818), l("R$ 1,70 incluída para retirada", 128, 894, 637, 928),
+        l("6 min • 1.1 km", 136, 978, 376, 1010), l("Rua Manga & Avenida Presidente", 136, 1030, 631, 1060),
+        l("Juscelino Kubitschek de Oliveira,", 136, 1070, 629, 1100), l("Guarulhos, Guarulhos", 136, 1110, 467, 1140),
+        l("★ 4,85 (679)", 155, 1168, 349, 1200), l("10 minutos • 3.9 km", 136, 1258, 483, 1290),
+        l("Rua Itaquara, 21, Presidente", 136, 1310, 553, 1340), l("Dutra, Guarulhos", 136, 1350, 395, 1380), l("Aceitar", 299, 1464, 422, 1496))
+
+    @Test fun wholePrice() {
+        fun at(p: String, perKm: String = "Est. de R$3,20/km") = Parser.parse(priority.map {
+            when (it.text) { "R$ 16" -> it.copy(text = p); "Est. de R$3,20/km" -> it.copy(text = perKm); else -> it } }, 720)?.offer
+        assertEquals(Offer(16.0, 3.2, 1.1, 3.9, 4.85, 679, "Rua Manga & Avenida Presidente Juscelino Kubitschek de Oliveira, Guarulhos, Guarulhos",
+            "Rua Itaquara, 21, Presidente Dutra, Guarulhos", 6, 10), at("R$ 16"))
+        assertEquals("Presidente Dutra", Decider.district(at("R$ 16")!!.destination))
+        assertNull(Decider.district(at("R$ 16")!!.origin))
+        for (bad in listOf("R$ 1600", "R$ 16 00", "R$ 160")) assertNull(bad, at(bad))
+        assertNull("vírgula perdida sem R$/km na tela", at("R$ 160", "x"))
+        assertEquals("não li o valor", Parser.explain(priority.filter { it.text != "R$ 16" }))
+    }
+
+    /** Formas em que o OCR já devolveu, ou pode devolver, a linha de tempo e distância. */
+    @Test fun distanceLineVariants() {
+        for (t in listOf("10 minutos3.9 km", "10 minutos • 3.9 km", "e 10 min•3.9 km", "1O minutos 3,9 km", "lO min.3.9km", "10 minutos - 3. 9 krn",
+            "10 minutos (3.9 km)", "Viagem de 10 min (3,9 km)")) {
+            val o = Parser.parse(priority.map { if (it.text.startsWith("10 min")) it.copy(text = t) else it }, 720)?.offer
+            assertEquals(t, listOf(1.1, 3.9, 10), listOf(o?.pickupKm, o?.tripKm, o?.tripMin))
+        }
+        val o = Parser.parse(priority.map { if (it.text.startsWith("6 min")) it.copy(text = "e 6min•l.1 km") else it }, 720)!!.offer
+        assertEquals(1.1, o.pickupKm, 0.001)
+    }
+
     @Test fun hourProfitAndDistrict() {
         assertEquals(42.56, offer.perHour!!, 0.01)
         assertEquals(10.26, offer.profit(0.5), 0.001)
@@ -58,7 +90,7 @@ class FilterTest {
     }
 
     @Test fun otherFormats() {
-        fun with(vararg s: Pair<String, String>) = Parser.parse(screen.map { ln -> s.firstOrNull { it.first in ln.text }?.let { ln.copy(text = it.second) } ?: ln }, 720)?.offer
+        fun with(vararg s: Pair<String, String>) = Parser.parse(screen.filter { "/km" !in it.text }.map { ln -> s.firstOrNull { it.first in ln.text }?.let { ln.copy(text = it.second) } ?: ln }, 720)?.offer
         val o = with("6 min" to "5 minutos (1,8 km) de distância", "11 min" to "Viagem de 1 h 12 min (60,2 km)", "12,06" to "R$\u00A01.112,50", "4,91" to "5,00 (1.234)")!!
         assertEquals(listOf(1112.5, 1.8, 60.2, 5.0, 1234), listOf(o.price, o.pickupKm, o.tripKm, o.rating, o.trips))
         assertEquals(listOf(5, 72), listOf(o.pickupMin, o.tripMin))
@@ -142,6 +174,16 @@ class FilterTest {
     @Test fun oneDigitChangeIsDetected() {
         assertTrue(Vision.same(draw(), draw(), priceBox))
         for (p in listOf("R$ 12,08", "R$ 13,06", "R$ 12,86")) assertFalse(p, Vision.same(draw(), draw(p), priceBox))
+    }
+
+    @Test fun realPriorityScreenshot() {
+        val path = System.getenv("PRINT_UBER2")
+        assumeTrue(path != null)
+        val f = frame(ImageIO.read(File(path!!)))
+        val x = Vision.findX(f, Box(64, 622, 280, 696))
+        println("X2=$x gate=${Vision.findBlue(f, Box(0, 0, 0, f.h / 3), f.w / 16)}")
+        assertTrue("$x", x!!.cx in 603..613 && x.cy in 580..590)
+        assertNotNull(Vision.findBlue(f, Box(0, 0, 0, f.h / 3), f.w / 16))
     }
 
     /** Rode com PRINT_UBER=/caminho/print.jpg para conferir contra uma captura real de 720 px. */

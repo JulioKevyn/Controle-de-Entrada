@@ -69,6 +69,18 @@ class Alerts(private val service: AccessibilityService) {
             .append(title, RelativeSizeSpan(2.4f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("\n")
             .append(second, RelativeSizeSpan(1.4f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("\n$third")
         bg.setColor(Color.parseColor(when (v.action) { Action.ACCEPT -> "#137A3A"; Action.DECLINE -> "#C5221F"; Action.NONE -> "#9A5B00" }))
+        attach()
+    }
+
+    fun warn(why: String) = service.mainExecutor.execute {
+        strip.text = SpannableStringBuilder()
+            .append("CONFIRA", RelativeSizeSpan(2.4f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append("\n")
+            .append(why.replaceFirstChar { it.uppercase() }, RelativeSizeSpan(1.4f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        bg.setColor(Color.parseColor("#9A5B00"))
+        attach()
+    }
+
+    private fun attach() {
         if (!added) {
             wm.addView(strip, WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,

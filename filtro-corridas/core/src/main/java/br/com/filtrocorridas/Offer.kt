@@ -44,14 +44,15 @@ fun normalize(s: String): String =
         .lowercase().replace(Regex("\\s+"), " ").trim()
 
 object Parser {
-    private const val CUR = "R\\s?[\$S5]\\s*"
-    private const val MONEY = "(\\d{1,3}(?:[.\\s]\\d{3})*[.,]\\s?\\d{2}|\\d+[.,]\\s?\\d{2})(?!\\d)"
+    private const val CUR = "(?<![A-Za-z])R\\s?[\$S5]\\s*"
+    // Com centavos, ou inteiro de até 3 dígitos ("R$ 16"). "1206" sem vírgula é erro de leitura, não valor.
+    private const val MONEY = "(\\d{1,3}(?:[.\\s]\\d{3})*[.,]\\s?\\d{2}|\\d+[.,]\\s?\\d{2}|\\d{1,3})(?!\\s?[.,]?\\s?\\d)"
     private val PER_KM = Regex("$CUR$MONEY\\s*/\\s*km", RegexOption.IGNORE_CASE)
     private val BONUS = Regex("\\+\\s*$CUR$MONEY.*")
     private val PRICE = Regex("$CUR$MONEY")
     // O OCR troca "11 min" por "1l min" e some com o "•"; o tempo não é usado, só a distância.
     private val DIST = Regex(
-        "(?:min(?:utos?|s)?|\\d\\s*h(?:oras?|rs?)?)\\b[^\\d]{0,6}(\\d+(?:[.,]\\d+)?)\\s*(km|m)\\b", RegexOption.IGNORE_CASE)
+        "(?:min(?:utos?|s)?|\\d\\s*h(?:oras?|rs?)?\\b)[^\\dlIO|]{0,6}([\\dlIO|]+(?:[.,]\\s?[\\dlIO|]+)?)\\s*(km|krn|m)\\b", RegexOption.IGNORE_CASE)
     private val TIME = Regex("(?:([\\dlIO|]+)\\s*h(?:oras?|rs?)?\\b\\W*(?:e\\s*)?)?(?<![\\dlIO|])([\\dlIO|]+)\\s*min", RegexOption.IGNORE_CASE)
     private val HAS_TIME = Regex("[\\dlIoO|]\\s*(?:min|h\\b|hr|hora)", RegexOption.IGNORE_CASE)
     private val RATING = Regex("^\\D{0,4}([1-5][.,]\\d{1,2})(?!\\d|\\s*(?:km|min))\\s*(?:[(\\[]?\\s*(\\d[\\d.]*)\\s*\\+?\\s*[)\\]])?")
@@ -59,12 +60,14 @@ object Parser {
 
     private fun money(s: String): Double {
         val c = s.replace(" ", "")
+        if (c.all(Char::isDigit)) return c.toDouble()
         val cut = c.length - 3
         return (c.substring(0, cut).replace(".", "") + "." + c.substring(cut + 1)).toDouble()
     }
 
     private fun km(m: MatchResult): Double {
-        val v = m.groupValues[1].replace(',', '.').toDouble()
+        val v = m.groupValues[1].map { if (it in "lLiI|") '1' else if (it in "Oo") '0' else it }.joinToString("")
+            .replace(',', '.').replace(" ", "").toDouble()
         return if (m.groupValues[2].equals("m", true)) v / 1000 else v
     }
 
@@ -80,7 +83,7 @@ object Parser {
 
     /** Preço principal da linha: ignora "/km" e bônus "+R$ ... incluído". */
     private fun price(s: String): Double? =
-        PRICE.find(s.replace(PER_KM, "").replace(BONUS, ""))?.let { money(it.groupValues[1]) }
+        if (s.contains("inclu", ignoreCase = true)) null else PRICE.find(s.replace(PER_KM, "").replace(BONUS, ""))?.let { money(it.groupValues[1]) }
 
     private class Row(val parts: List<Line>) {
         val text = parts.joinToString(" ") { it.text }
@@ -97,6 +100,16 @@ object Parser {
         return out.map { r -> Row(r.sortedBy { it.box.l }) }
     }
 
+    /** Por que [parse] não achou um cartão, para mostrar ao motorista. */
+    fun explain(raw: List<Line>): String {
+        val n = raw.count { HAS_TIME.containsMatchIn(it.text) }
+        return when {
+            raw.none { price(it.text) != null } -> "não li o valor"
+            n < 2 -> "não li as distâncias"
+            else -> "os números não batem"
+        }
+    }
+
     /** Devolve null se a tela não tiver exatamente um cartão de oferta completo. */
     fun parse(raw: List<Line>, screenW: Int): Card? {
         val lines = raw.map { it.copy(text = it.text.replace(Regex("[\\u00A0\\u202F]"), " ").trim()) }
@@ -104,8 +117,9 @@ object Parser {
         val dists = lines.filter { HAS_TIME.containsMatchIn(it.text) }
         if (dists.isEmpty()) return null
         val firstDist = dists.minOf { it.box.t }
-        // O preço do cartão é o último valor "limpo" acima da primeira distância.
-        val priceLine = lines.filter { it.box.b <= firstDist && price(it.text) != null }.maxByOrNull { it.box.t } ?: return null
+        // O preço é o maior texto com valor, perto e acima da primeira distância.
+        val priceLine = lines.filter { it.box.b <= firstDist && firstDist - it.box.b < screenW * 9 / 10 && price(it.text) != null }
+            .maxByOrNull { it.box.h } ?: return null
         // Folga à esquerda: o OCR às vezes come o "R" do preço ou gruda o ícone na distância.
         val left = priceLine.box.l - screenW * 8 / 100
         val right = screenW - priceLine.box.l
@@ -115,7 +129,7 @@ object Parser {
         if (dIdx.size != 2) return null
         val (p, t) = dIdx
         val head = rows.subList(0, p)
-        val price = head.firstNotNullOfOrNull { price(it.text) } ?: return null
+        val price = price(priceLine.text) ?: return null
         val perKm = head.firstNotNullOfOrNull { PER_KM.find(it.text) }?.let { money(it.groupValues[1]) }
         val end = (t + 1 until rows.size).firstOrNull { ACCEPT.containsMatchIn(rows[it].text) } ?: rows.size
         val ratingRow = (0 until t).firstOrNull { it != p && !PRICE.containsMatchIn(rows[it].text) && RATING.containsMatchIn(rows[it].text) }
@@ -143,6 +157,10 @@ object Parser {
             o.joinToString(" ") { it.text }, d.joinToString(" ") { it.text },
             minutes(rows[p].text), minutes(rows[t].text),
         )
+        // Valor, distância e R$/km se conferem entre si; muito diferente é vírgula perdida na leitura.
+        val implied = price / offer.km
+        if (perKm != null && (implied > perKm * 2 || implied < perKm / 2)) return null
+        if (perKm == null && price >= 100 && price % 1.0 == 0.0 && implied > 15) return null
         val used = (listOf(priceLine) + (rows.subList(p, t + 1) + d).flatMap { it.parts }).distinct()
         return Card(offer, priceLine.box, rows[t].box, (d.lastOrNull() ?: rows[t]).box, used)
     }

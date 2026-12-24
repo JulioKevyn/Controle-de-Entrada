@@ -16,6 +16,7 @@ import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -47,15 +48,22 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private var uberVisible = false
     private var lastShot = 0L
     @Volatile private var tooSoon = false
+    @Volatile private var lastUberEvent = 0L
     private var lastSample: IntArray? = null
     private var lastSeen: Offer? = null
     private var misses = 0
+    private var failures = 0
+    private var shownUnread = false
     private var acted: Offer? = null
     private var actedAt = 0L
     private var attempts = 0
 
     private val scan = Runnable {
-        try { process() } catch (e: Exception) { Log.e(TAG, "falha ao ler a tela", e) }
+        // Throwable: uma falha ao carregar o OCR nativo também precisa aparecer no painel.
+        try { process() } catch (e: Throwable) {
+            Log.e(TAG, "falha ao ler a tela", e)
+            status = "Erro ao ler: ${e.javaClass.simpleName} ${e.message ?: ""}".take(160)
+        }
         engine.removeCallbacks(poll)
         engine.postDelayed(poll, if (uberVisible) POLL_MS else IDLE_MS)
     }
@@ -100,7 +108,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (!on) return
-        if (event.packageName == UBER || event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) requestScan()
+        if (isUber(event.packageName)) lastUberEvent = SystemClock.uptimeMillis()
+        if (isUber(event.packageName) || event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) requestScan()
     }
 
     private fun requestScan() {
@@ -128,11 +137,19 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     private fun process() {
         scanStart = SystemClock.uptimeMillis()
         if (!on || panel.isOpen || !getSystemService(PowerManager::class.java).isInteractive) return
-        val roots = uberRoots()
-        uberVisible = roots.isNotEmpty()
-        if (!uberVisible) return gone()
+        val open = windows.map { it.type to windowRoot(it) }
+        val roots = open.mapNotNull { it.second }.filter { isUber(it.packageName) }
+        // Alguns aparelhos não entregam o conteúdo da janela; vale então o aviso recente do próprio Uber.
+        val hidden = open.any { it.first == AccessibilityWindowInfo.TYPE_APPLICATION && it.second == null }
+        uberVisible = roots.isNotEmpty() || hidden && SystemClock.uptimeMillis() - lastUberEvent < 60_000
+        if (!uberVisible) {
+            val seen = open.firstOrNull { it.first == AccessibilityWindowInfo.TYPE_APPLICATION }?.second?.packageName
+            status = "Uber não está na tela" + (seen?.let { " (vejo $it)" } ?: "")
+            return gone()
+        }
         for (root in roots) {
-            val tree = Tree(root)
+            // Se a leitura direta falhar, a captura de tela ainda resolve.
+            val tree = try { Tree(root) } catch (e: Exception) { Log.w(TAG, "leitura direta falhou", e); continue }
             val card = Parser.parse(tree.lines, resources.displayMetrics.widthPixels) ?: continue
             val x = tree.closeButton(card)
             val ok = tree.acceptButton(card)
@@ -146,6 +163,8 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
     /** [tap] confere a oferta de novo e só então toca; devolve false se algo mudou. */
     private fun handle(offer: Offer, source: String, tap: (Action) -> Boolean) {
         misses = 0
+        failures = 0
+        status = "Lendo as corridas"
         val readMs = SystemClock.uptimeMillis() - scanStart
         val v = Decider.decide(offer, rules)
         val auto = autoMode && v.action != Action.NONE
@@ -176,12 +195,27 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     /** Sem cartão na tela. Duas leituras seguidas, para um quadro ruim não zerar o estado. */
     private fun gone() {
-        if (lastSeen == null || ++misses < 2) return
+        failures = 0
+        if (lastSeen == null && !shownUnread || ++misses < 2) return
+        shownUnread = false
         lastSeen = null
         acted = null
         attempts = 0
         bubble.verdict(null)
         alerts.hide()
+    }
+
+    /** Há uma oferta na tela que não deu para ler. Avisa e guarda o texto, em vez de falhar calado. */
+    private fun unread(why: String, lines: List<Line>) {
+        lastSample = null
+        // A primeira falha costuma ser o cartão ainda subindo.
+        if (++failures != 2) return
+        status = "Corrida na tela, mas $why"
+        lastSeen = null
+        shownUnread = true
+        bubble.verdict(Action.NONE)
+        alerts.warn(why)
+        store.log("NÃO LI A CORRIDA - $why\n" + lines.sortedBy { it.box.t }.joinToString(" / ") { it.text })
     }
 
     private fun label(a: Action) = if (a == Action.ACCEPT) "ACEITAR" else "RECUSAR"
@@ -195,10 +229,10 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
     // ---------------------------------------------------------------- leitura direta
 
-    private fun uberRoots(): List<AccessibilityNodeInfo> = windows.mapNotNull { w ->
-        val root = if (Build.VERSION.SDK_INT >= 33) w.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID) else w.root
-        root?.takeIf { it.packageName == UBER }
-    }
+    private fun isUber(p: CharSequence?) = p == UBER
+
+    private fun windowRoot(w: AccessibilityWindowInfo): AccessibilityNodeInfo? =
+        if (Build.VERSION.SDK_INT >= 33) w.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID) else w.root
 
     private fun AccessibilityNodeInfo.box() = Rect().also { getBoundsInScreen(it) }.let { Box(it.left, it.top, it.right, it.bottom) }
 
@@ -270,6 +304,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         // Toda oferta tem o botão azul: sem ele, nem gasta OCR (é o que mais pesa na bateria).
         if (Vision.findBlue(shot.frame, Box(0, 0, 0, shot.frame.h / 3), shot.frame.w / 16) == null) {
             lastSample = null
+            status = "Lendo o Uber, esperando corrida"
             return gone()
         }
         // Tela parada: não gasta OCR de novo.
@@ -290,7 +325,11 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         val card = Parser.parse(lines, f.w)
         if (card == null) {
             // Há um botão Aceitar mas o cartão não fecha: a bolinha pode estar cobrindo um texto.
-            if (lines.any { Parser.ACCEPT.containsMatchIn(it.text) }) uncover(f.w / 20, f.h / 3, f.w, f.h, shot.scale)
+            if (lines.any { Parser.ACCEPT.containsMatchIn(it.text) }) {
+                uncover(f.w / 20, f.h / 3, f.w, f.h, shot.scale)
+                unread(Parser.explain(lines), lines)
+                return
+            }
             return gone()
         }
         // Texto coberto pela bolinha seria lido pela metade; ela sai da frente e a tela é lida de novo.
@@ -303,6 +342,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         // Sem os dois botões não é um cartão inteiro (pode estar no meio da animação).
         if (x == null || blue == null) {
             lastSample = null
+            unread(if (x == null) "não achei o X" else "não achei o botão Aceitar", lines)
             return
         }
         handle(card.offer, "captura de tela") { action ->
@@ -341,6 +381,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
 
             override fun onFailure(code: Int) {
                 Log.w(TAG, "captura falhou: $code")
+                status = "O Android não deixou ler a tela (código $code)"
                 tooSoon = code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
                 done.countDown()
             }
@@ -377,6 +418,10 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         private var running: OfferService? = null
         private var ownScreen = false
 
+        /** O que o app está vendo agora, mostrado no painel. */
+        @Volatile var status = "Iniciando"
+            private set
+
         /** Chamado na thread principal pelas telas do app. */
         fun ownScreen(open: Boolean) {
             ownScreen = open
@@ -387,7 +432,7 @@ class OfferService : AccessibilityService(), SharedPreferences.OnSharedPreferenc
         const val UBER = "com.ubercab.driver"
         /** Intervalo mínimo que o Android exige entre capturas: 1 s no Android 11, 333 ms depois. */
         private val SHOT_MS = if (Build.VERSION.SDK_INT <= 30) 1005L else 340L
-        private const val OCR_TIMEOUT_S = 15L
+        private const val OCR_TIMEOUT_S = 90L
         /** Sem o Uber na tela os eventos do sistema acordam o app; a consulta periódica é só reserva. */
         private const val IDLE_MS = 2000L
         private const val POLL_MS = 350L
